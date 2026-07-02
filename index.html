@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Web Audio オシロスコープ & 周波数スペクトラム</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0a0a0f; color: white; }
+  .card { background: #1a1a2e; border-radius: 1rem; border: 1px solid #2d2d4e; }
+  canvas { background: #0d1117; border-radius: 0.5rem; display: block; }
+  input[type=range] { accent-color: #00ff88; }
+  select, input[type=number] { background: #1a1a2e; color: white; border: 1px solid #3a3a5e; border-radius: 0.5rem; padding: 0.4rem 0.6rem; }
+  .btn { transition: all 0.2s; border-radius: 0.75rem; padding: 0.5rem 1.2rem; font-weight: 600; cursor: pointer; }
+  .btn-green { background: #00ff88; color: #0a0a0f; }
+  .btn-green:hover { background: #00cc70; }
+  .btn-red { background: #ff4466; color: white; }
+  .btn-red:hover { background: #cc2244; }
+  .btn-gray { background: #2d2d4e; color: white; }
+  .btn-gray:hover { background: #3d3d6e; }
+  .osc-card { background: #1a1a2e; border: 1px solid #2d2d4e; border-radius: 0.75rem; padding: 0.75rem; }
+</style>
+</head>
+<body class="min-h-screen p-4">
+
+<div class="max-w-4xl mx-auto">
+  <div class="text-center py-6">
+    <h1 class="text-3xl font-bold text-green-400 mb-1">🎵 Web Audio オシロスコープ</h1>
+    <p class="text-gray-400">リアルタイム波形 & FFTスペクトラム</p>
+  </div>
+
+  <!-- メインコントロール -->
+  <div class="card p-5 mb-4">
+    <div class="flex flex-wrap gap-4 items-center">
+      <button onclick="togglePlay()" id="playBtn" class="btn btn-green" aria-label="再生開始">▶ 再生</button>
+      <button onclick="addOscillator()" class="btn btn-gray" aria-label="オシレーター追加">＋ オシレーター追加</button>
+      <div class="flex items-center gap-2">
+        <label class="text-sm text-gray-400">マスターゲイン</label>
+        <input type="range" id="masterGain" min="0" max="1" step="0.01" value="0.5" oninput="updateMasterGain()" aria-label="マスターゲイン">
+        <span id="masterGainVal" class="text-green-400 text-sm w-8">0.5</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- オシレーター一覧 -->
+  <div id="oscList" class="space-y-3 mb-4"></div>
+
+  <!-- キャンバス: 波形 -->
+  <div class="card p-4 mb-4">
+    <div class="text-sm font-semibold text-green-400 mb-2">📡 オシロスコープ（時間ドメイン）</div>
+    <canvas id="oscCanvas" height="160" aria-label="波形表示"></canvas>
+  </div>
+
+  <!-- キャンバス: スペクトラム -->
+  <div class="card p-4">
+    <div class="text-sm font-semibold text-purple-400 mb-2">📊 周波数スペクトラム（FFT）</div>
+    <canvas id="fftCanvas" height="160" aria-label="FFTスペクトラム表示"></canvas>
+  </div>
+</div>
+
+<script>
+let audioCtx = null;
+let masterGainNode = null;
+let analyserWave = null;
+let analyserFFT = null;
+let oscillators = [];
+let rafId = null;
+let isPlaying = false;
+let nextId = 0;
+
+const WAVE_COLORS = ['#00ff88', '#ff6644', '#44aaff', '#ffdd00'];
+const WAVEFORMS = ['sine', 'triangle', 'square', 'sawtooth'];
+const WAVEFORM_LABELS = { sine: '正弦波', triangle: '三角波', square: '矩形波', sawtooth: 'のこぎり波' };
+
+function initAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  masterGainNode = audioCtx.createGain();
+  masterGainNode.gain.value = 0.5;
+
+  analyserWave = audioCtx.createAnalyser();
+  analyserWave.fftSize = 2048;
+  analyserFFT = audioCtx.createAnalyser();
+  analyserFFT.fftSize = 2048;
+
+  masterGainNode.connect(analyserWave);
+  masterGainNode.connect(analyserFFT);
+  analyserWave.connect(audioCtx.destination);
+}
+
+function addOscillator(freq = 220, type = 'sine', gain = 0.5) {
+  const id = nextId++;
+  const osc = {
+    id, freq, type, gain: gain,
+    node: null, gainNode: null, color: WAVE_COLORS[id % WAVE_COLORS.length]
+  };
+  oscillators.push(osc);
+  if (isPlaying) startOscillator(osc);
+  renderOscList();
+}
+
+function startOscillator(osc) {
+  if (!audioCtx) return;
+  osc.node = audioCtx.createOscillator();
+  osc.gainNode = audioCtx.createGain();
+  osc.node.type = osc.type;
+  osc.node.frequency.value = osc.freq;
+  osc.gainNode.gain.value = osc.gain;
+  osc.node.connect(osc.gainNode);
+  osc.gainNode.connect(masterGainNode);
+  osc.node.start();
+}
+
+function stopOscillator(osc) {
+  if (osc.node) { try { osc.node.stop(); } catch(e){} osc.node = null; }
+}
+
+function togglePlay() {
+  initAudio();
+  if (!isPlaying) {
+    isPlaying = true;
+    if (oscillators.length === 0) addOscillator(440, 'sine', 0.5);
+    else oscillators.forEach(startOscillator);
+    document.getElementById('playBtn').textContent = '⏹ 停止';
+    document.getElementById('playBtn').className = 'btn btn-red';
+    drawLoop();
+  } else {
+    isPlaying = false;
+    oscillators.forEach(stopOscillator);
+    document.getElementById('playBtn').textContent = '▶ 再生';
+    document.getElementById('playBtn').className = 'btn btn-green';
+    if (rafId) cancelAnimationFrame(rafId);
+  }
+}
+
+function removeOscillator(id) {
+  const osc = oscillators.find(o => o.id === id);
+  if (osc) stopOscillator(osc);
+  oscillators = oscillators.filter(o => o.id !== id);
+  renderOscList();
+}
+
+function updateOscillator(id, key, value) {
+  const osc = oscillators.find(o => o.id === id);
+  if (!osc) return;
+  osc[key] = value;
+  if (osc.node) {
+    if (key === 'freq') osc.node.frequency.value = parseFloat(value);
+    if (key === 'type') osc.node.type = value;
+    if (key === 'gain') osc.gainNode.gain.value = parseFloat(value);
+  }
+}
+
+function renderOscList() {
+  const el = document.getElementById('oscList');
+  if (!oscillators.length) { el.innerHTML = '<p class="text-gray-500 text-sm text-center">再生するとオシレーターが追加されます</p>'; return; }
+  el.innerHTML = oscillators.map(osc => `
+    <div class="osc-card flex flex-wrap gap-4 items-center">
+      <div class="w-3 h-3 rounded-full flex-shrink-0" style="background:${osc.color}"></div>
+      <div class="flex items-center gap-2">
+        <label class="text-xs text-gray-400">波形</label>
+        <select onchange="updateOscillator(${osc.id},'type',this.value)" aria-label="波形タイプ">
+          ${WAVEFORMS.map(w => `<option value="${w}" ${osc.type===w?'selected':''}>${WAVEFORM_LABELS[w]}</option>`).join('')}
+        </select>
+      </div>
+      <div class="flex items-center gap-2 flex-1">
+        <label class="text-xs text-gray-400">周波数</label>
+        <input type="range" min="20" max="2000" step="1" value="${osc.freq}" class="flex-1"
+          oninput="updateOscillator(${osc.id},'freq',this.value);this.nextElementSibling.textContent=this.value+'Hz'" aria-label="周波数">
+        <span class="text-green-400 text-xs w-16">${osc.freq}Hz</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <label class="text-xs text-gray-400">音量</label>
+        <input type="range" min="0" max="1" step="0.01" value="${osc.gain}"
+          oninput="updateOscillator(${osc.id},'gain',this.value)" aria-label="音量">
+      </div>
+      <button onclick="removeOscillator(${osc.id})" class="text-red-400 hover:text-red-300 text-sm" aria-label="削除">✕</button>
+    </div>`).join('');
+}
+
+function updateMasterGain() {
+  const v = parseFloat(document.getElementById('masterGain').value);
+  if (masterGainNode) masterGainNode.gain.value = v;
+  document.getElementById('masterGainVal').textContent = v.toFixed(2);
+}
+
+function drawLoop() {
+  rafId = requestAnimationFrame(drawLoop);
+  drawWaveform();
+  drawFFT();
+}
+
+function drawWaveform() {
+  const canvas = document.getElementById('oscCanvas');
+  const ctx = canvas.getContext('2d');
+  canvas.width = canvas.offsetWidth;
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, W, H);
+
+  // Grid
+  ctx.strokeStyle = '#1a2a1a'; ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const y = H * i / 4; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  ctx.beginPath(); ctx.moveTo(0, H/2); ctx.lineTo(W, H/2); ctx.strokeStyle = '#2a4a2a'; ctx.stroke();
+
+  const buf = new Float32Array(analyserWave.frequencyBinCount);
+  analyserWave.getFloatTimeDomainData(buf);
+  ctx.beginPath(); ctx.strokeStyle = '#00ff88'; ctx.lineWidth = 1.5;
+  buf.forEach((v, i) => {
+    const x = i / buf.length * W, y = (1 - (v + 1) / 2) * H;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  // Labels
+  ctx.fillStyle = '#00ff8888'; ctx.font = '10px monospace';
+  ctx.fillText('+1.0', 4, 14); ctx.fillText('0.0', 4, H/2 + 4); ctx.fillText('-1.0', 4, H - 4);
+}
+
+function drawFFT() {
+  const canvas = document.getElementById('fftCanvas');
+  const ctx = canvas.getContext('2d');
+  canvas.width = canvas.offsetWidth;
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, W, H);
+
+  const buf = new Uint8Array(analyserFFT.frequencyBinCount);
+  analyserFFT.getByteFrequencyData(buf);
+
+  const gradient = ctx.createLinearGradient(0, H, 0, 0);
+  gradient.addColorStop(0, '#4400aa'); gradient.addColorStop(0.5, '#8844ff'); gradient.addColorStop(1, '#ff44ff');
+
+  const barW = W / buf.length * 2;
+  for (let i = 0; i < buf.length / 2; i++) {
+    const h = buf[i] / 255 * H;
+    ctx.fillStyle = gradient;
+    ctx.fillRect(i * barW, H - h, barW - 1, h);
+  }
+
+  // Freq labels
+  ctx.fillStyle = '#888'; ctx.font = '10px monospace';
+  [100, 500, 1000, 2000, 5000, 10000].forEach(freq => {
+    const x = (freq / (audioCtx?.sampleRate / 2 || 22050)) * W;
+    if (x < W) {
+      ctx.fillText(freq >= 1000 ? (freq/1000)+'k' : freq, x, H - 3);
+      ctx.strokeStyle = '#333'; ctx.lineWidth = 0.5;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+  });
+}
+
+// Init with one oscillator UI but don't start audio until user clicks
+renderOscList();
+</script>
+</body>
+</html>
